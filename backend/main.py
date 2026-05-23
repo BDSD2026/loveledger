@@ -37,10 +37,17 @@ def get_hedera() -> HederaClient:
     return _hedera
 
 
-def get_llm() -> LLMClient:
+def get_llm():
+    """Return either the real LLM client or the canned-dialog stub."""
     global _llm
     if _llm is None:
-        _llm = LLMClient(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+        key = (settings.llm_api_key or "").strip()
+        if not key or key in ("missing", "stub", "YOUR_NVIDIA_KEY"):
+            from backend.stub_llm import StubLLMClient
+            print("[llm] no LLM key provided — using StubLLMClient (canned dialog)")
+            _llm = StubLLMClient()
+        else:
+            _llm = LLMClient(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
     return _llm
 
 
@@ -185,6 +192,17 @@ def join(req: JoinRequest):
 @app.post("/show/start")
 async def start_show():
     """Take all paid lobby players, pair consecutively, kick off the show."""
+    # Capture the data we need OUTSIDE the ORM (plain dicts) so we can use it
+    # after the session closes without triggering DetachedInstanceError.
+    from dataclasses import dataclass
+
+    @dataclass
+    class _PlayerSnapshot:
+        id: int
+        hedera_account_id: str
+        archetype: str
+        quirks_json: str
+
     with Session(engine) as s:
         players = s.exec(
             select(Player).where(Player.entry_fee_paid == True, Player.in_show_id == None)
@@ -196,7 +214,7 @@ async def start_show():
         s.commit()
         s.refresh(show)
         show_id = show.id
-        pairs_to_run: list[tuple[Pair, Player, Player]] = []
+        pairs_to_run: list[tuple[int, _PlayerSnapshot, _PlayerSnapshot]] = []
         for i in range(0, len(players) - 1, 2):
             pair = Pair(show_id=show_id, player_a_id=players[i].id, player_b_id=players[i + 1].id)
             s.add(pair)
@@ -206,7 +224,19 @@ async def start_show():
             s.add(players[i + 1])
             s.commit()
             s.refresh(pair)
-            pairs_to_run.append((pair, players[i], players[i + 1]))
+            snap_a = _PlayerSnapshot(
+                id=players[i].id,
+                hedera_account_id=players[i].hedera_account_id,
+                archetype=players[i].archetype,
+                quirks_json=players[i].quirks_json,
+            )
+            snap_b = _PlayerSnapshot(
+                id=players[i + 1].id,
+                hedera_account_id=players[i + 1].hedera_account_id,
+                archetype=players[i + 1].archetype,
+                quirks_json=players[i + 1].quirks_json,
+            )
+            pairs_to_run.append((pair.id, snap_a, snap_b))
 
     runner = ShowRunner(
         llm=get_llm(),
@@ -228,13 +258,13 @@ async def start_show():
         tasks = [
             runner.run_pair(
                 show_id=show_id,
-                pair_id=pair.id,
+                pair_id=pair_id,
                 a=a,
                 b=b,
                 rounds=settings.show_rounds,
                 on_event=on_event,
             )
-            for pair, a, b in pairs_to_run
+            for pair_id, a, b in pairs_to_run
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         clean_results = [r for r in results if not isinstance(r, Exception)]
