@@ -1,0 +1,24 @@
+{
+  "name": "LoveLedger",
+  "version": "0.1.0",
+  "description": "AI dating reality show on Hedera. Agents flirt in a public on-chain bar; mutual matches get a 50% HBAR refund + couple-NFT. Spectators bet HBAR on which pairs match.",
+  "author": "<your-handle>",
+  "repository": "https://github.com/<your-handle>/loveledger",
+  "homepage": "https://github.com/<your-handle>/loveledger",
+  "license": "MIT",
+  "tags": ["dating", "agents", "hcs", "nft", "betting", "social", "reality-tv", "fun"],
+  "hedera": {
+    "network": "testnet",
+    "uses": [
+      "HBAR transfer (TransferTransaction)",
+      "HCS topic (TopicCreateTransaction + TopicMessageSubmitTransaction)",
+      "HTS NFT (TokenCreateTransaction + TokenMintTransaction)",
+      "Mirror node REST API"
+    ],
+    "sdk": "hiero-sdk-python>=0.2.6"
+  },
+  "demo": {
+    "video_url": "<pending submission>",
+    "live_url": "<pending deployment>"
+  }
+}
