@@ -1,0 +1,321 @@
+"""FastAPI app with REST routes, WebSocket, and the mirror-node poller."""
+import asyncio
+import json
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from sqlmodel import Session, select
+
+from backend.config import settings
+from backend.db import engine, init_db
+from backend.models import Player, Show, Pair, Bet, JoinRequest, JoinResponse
+from backend.personas import ARCHETYPES
+from backend.ws import hub
+from backend.hedera_client import HederaClient
+from backend.llm_client import LLMClient
+from backend.show import ShowRunner
+from backend.settle import split_bet_pool
+
+
+# ---------- lazy singletons ----------
+
+_hedera: HederaClient | None = None
+_llm: LLMClient | None = None
+
+
+def get_hedera() -> HederaClient:
+    global _hedera
+    if _hedera is None:
+        _hedera = HederaClient(
+            settings.hedera_account_id,
+            settings.hedera_private_key,
+            settings.hedera_network,
+        )
+    return _hedera
+
+
+def get_llm() -> LLMClient:
+    global _llm
+    if _llm is None:
+        _llm = LLMClient(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+    return _llm
+
+
+# ---------- entry-fee poller ----------
+
+async def _entry_fee_poller():
+    """Background task: poll mirror node for inbound transfers; mark players paid
+    and detect spectator bets."""
+    seen_tx: set[str] = set()
+    print("[poller] starting mirror-node poll loop")
+    while True:
+        try:
+            txs = await get_hedera().poll_inbound(settings.hedera_account_id)
+            for tx in txs:
+                if tx["tx_id"] in seen_tx:
+                    continue
+                seen_tx.add(tx["tx_id"])
+                memo = tx["memo"]
+
+                if memo.startswith("LL:JOIN:"):
+                    session_id = memo.split(":", 2)[2]
+                    with Session(engine) as s:
+                        player = s.exec(
+                            select(Player).where(Player.session_id == session_id)
+                        ).first()
+                        if (
+                            player
+                            and not player.entry_fee_paid
+                            and tx["amount_hbar"] >= settings.entry_fee_hbar
+                        ):
+                            player.entry_fee_paid = True
+                            player.entry_tx_id = tx["tx_id"]
+                            s.add(player)
+                            s.commit()
+                            await hub.broadcast({
+                                "type": "player_joined",
+                                "session_id": session_id,
+                                "archetype": player.archetype,
+                                "account": player.hedera_account_id,
+                            })
+
+                elif memo.startswith("LL:BET:"):
+                    try:
+                        pair_id = int(memo.split(":", 2)[2])
+                    except (ValueError, IndexError):
+                        continue
+                    with Session(engine) as s:
+                        pair = s.get(Pair, pair_id)
+                        if pair:
+                            bet = Bet(
+                                show_id=pair.show_id,
+                                pair_id=pair_id,
+                                bettor_account_id=tx["from"],
+                                amount_hbar=tx["amount_hbar"],
+                                bet_tx_id=tx["tx_id"],
+                            )
+                            s.add(bet)
+                            s.commit()
+                            await hub.broadcast({
+                                "type": "bet_placed",
+                                "pair_id": pair_id,
+                                "bettor": tx["from"],
+                                "amount_hbar": tx["amount_hbar"],
+                            })
+        except Exception as e:
+            print(f"[poller] error: {e}")
+        await asyncio.sleep(3)
+
+
+# ---------- app lifecycle ----------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    task = asyncio.create_task(_entry_fee_poller())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="LoveLedger", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------- read routes ----------
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/archetypes")
+def archetypes():
+    return ARCHETYPES
+
+
+@app.get("/show/active")
+def active_show():
+    with Session(engine) as s:
+        show = s.exec(select(Show).where(Show.state == "rounds")).first()
+        if not show:
+            return {"active": False}
+        pairs = s.exec(select(Pair).where(Pair.show_id == show.id)).all()
+        return {
+            "active": True,
+            "show_id": show.id,
+            "pairs": [
+                {"pair_id": p.id, "a": p.player_a_id, "b": p.player_b_id}
+                for p in pairs
+            ],
+        }
+
+
+# ---------- write routes ----------
+
+@app.post("/join", response_model=JoinResponse)
+def join(req: JoinRequest):
+    if req.archetype not in ARCHETYPES:
+        raise HTTPException(400, "Unknown archetype")
+    session_id = "sess-" + uuid.uuid4().hex[:12]
+    with Session(engine) as s:
+        p = Player(
+            session_id=session_id,
+            hedera_account_id=req.hedera_account_id,
+            archetype=req.archetype,
+            quirks_json=json.dumps(req.quirks),
+        )
+        s.add(p)
+        s.commit()
+    return JoinResponse(
+        session_id=session_id,
+        escrow_account_id=settings.hedera_account_id,
+        entry_fee_hbar=settings.entry_fee_hbar,
+        memo=f"LL:JOIN:{session_id}",
+    )
+
+
+@app.post("/show/start")
+async def start_show():
+    """Take all paid lobby players, pair consecutively, kick off the show."""
+    with Session(engine) as s:
+        players = s.exec(
+            select(Player).where(Player.entry_fee_paid == True, Player.in_show_id == None)
+        ).all()
+        if len(players) < 2:
+            raise HTTPException(400, "Need at least 2 paid players to start a show")
+        show = Show(state="rounds", started_at=datetime.utcnow())
+        s.add(show)
+        s.commit()
+        s.refresh(show)
+        show_id = show.id
+        pairs_to_run: list[tuple[Pair, Player, Player]] = []
+        for i in range(0, len(players) - 1, 2):
+            pair = Pair(show_id=show_id, player_a_id=players[i].id, player_b_id=players[i + 1].id)
+            s.add(pair)
+            players[i].in_show_id = show_id
+            players[i + 1].in_show_id = show_id
+            s.add(players[i])
+            s.add(players[i + 1])
+            s.commit()
+            s.refresh(pair)
+            pairs_to_run.append((pair, players[i], players[i + 1]))
+
+    runner = ShowRunner(
+        llm=get_llm(),
+        hedera=get_hedera(),
+        hcs_topic_id=settings.hcs_topic_id,
+        nft_collection_id=settings.nft_collection_id,
+        refund_hbar=settings.refund_hbar,
+    )
+
+    async def on_event(ev):
+        await hub.broadcast(ev)
+
+    async def run_all():
+        await hub.broadcast({
+            "type": "show_start",
+            "show_id": show_id,
+            "pair_count": len(pairs_to_run),
+        })
+        tasks = [
+            runner.run_pair(
+                show_id=show_id,
+                pair_id=pair.id,
+                a=a,
+                b=b,
+                rounds=settings.show_rounds,
+                on_event=on_event,
+            )
+            for pair, a, b in pairs_to_run
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        clean_results = [r for r in results if not isinstance(r, Exception)]
+        for i, r in enumerate(results):
+            if isinstance(r, Exception):
+                print(f"[show] pair {i} raised: {r}")
+
+        # Update Pair rows with the results
+        with Session(engine) as s:
+            for r in clean_results:
+                pair = s.get(Pair, r.pair_id)
+                if pair:
+                    pair.vote_a = r.vote_a
+                    pair.vote_b = r.vote_b
+                    pair.matched = r.matched
+                    pair.nft_serial = r.nft_serial
+                    pair.refund_tx_a = r.refund_tx_a
+                    pair.refund_tx_b = r.refund_tx_b
+                    s.add(pair)
+            s.commit()
+
+        # Pay out bets
+        matched_pair_ids = {r.pair_id for r in clean_results if r.matched}
+        with Session(engine) as s:
+            bets = s.exec(select(Bet).where(Bet.show_id == show_id)).all()
+            bet_dicts = [
+                {"bettor": b.bettor_account_id, "amount_hbar": b.amount_hbar, "pair_id": b.pair_id}
+                for b in bets
+            ]
+        payouts = split_bet_pool(
+            bet_dicts, matched_pair_ids, platform_cut_pct=settings.bet_platform_cut_pct
+        )
+        for p in payouts:
+            try:
+                tx_id = get_hedera().send_hbar(
+                    p.bettor, p.amount_hbar, f"LL:BET_PAYOUT:{show_id}"
+                )
+                await hub.broadcast({
+                    "type": "bet_payout",
+                    "bettor": p.bettor,
+                    "amount_hbar": p.amount_hbar,
+                    "tx_id": tx_id,
+                })
+            except Exception as e:
+                print(f"[show] bet payout to {p.bettor} failed: {e}")
+
+        # Close the show
+        with Session(engine) as s:
+            show = s.get(Show, show_id)
+            if show:
+                show.state = "closed"
+                show.ended_at = datetime.utcnow()
+                s.add(show)
+                s.commit()
+
+        await hub.broadcast({
+            "type": "show_end",
+            "show_id": show_id,
+            "results": [
+                {
+                    "pair_id": r.pair_id,
+                    "matched": r.matched,
+                    "vote_a": r.vote_a,
+                    "vote_b": r.vote_b,
+                    "nft_serial": r.nft_serial,
+                }
+                for r in clean_results
+            ],
+        })
+
+    asyncio.create_task(run_all())
+    return {"show_id": show_id, "pair_count": len(pairs_to_run)}
+
+
+# ---------- websocket ----------
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket):
+    await hub.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        await hub.disconnect(ws)

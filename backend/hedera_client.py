@@ -76,13 +76,11 @@ class HederaClient:
         Returns a list of dicts:
             {tx_id, amount_hbar, from, memo, consensus_timestamp}
         """
-        params: dict = {"account.id": account_id, "order": "desc", "limit": 50}
+        params: dict = {"account.id": account_id, "order": "desc", "limit": 50, "transactiontype": "CRYPTOTRANSFER"}
         if since:
             params["timestamp"] = f"gt:{since}"
         async with httpx.AsyncClient(timeout=10.0) as http:
-            r = await http.get(
-                f"{self.mirror_base}/accounts/{account_id}/transactions", params=params
-            )
+            r = await http.get(f"{self.mirror_base}/transactions", params=params)
             r.raise_for_status()
             data = r.json()
         out = []
