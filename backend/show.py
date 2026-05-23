@@ -9,7 +9,13 @@ from backend.voting import VOTE_PROMPT_INSTRUCTIONS, parse_vote
 class _PlayerLike(Protocol):
     hedera_account_id: str
     archetype: str
-    quirks_json: str
+    display_name: str
+    gender: str
+    interested_in_json: str
+    age_bucket: str
+    interests_json: str
+    dealbreaker: str
+    pitch: str
 
 
 @dataclass
@@ -72,8 +78,39 @@ class ShowRunner:
         rounds: int,
         on_event: EventCallback,
     ) -> PairResult:
-        sys_a = build_agent_system_prompt(a.archetype, json.loads(a.quirks_json or "[]"))
-        sys_b = build_agent_system_prompt(b.archetype, json.loads(b.quirks_json or "[]"))
+        def _build(p):
+            return build_agent_system_prompt(
+                p.archetype,
+                display_name=getattr(p, "display_name", "Anonymous"),
+                gender=getattr(p, "gender", "unspecified"),
+                interested_in=json.loads(getattr(p, "interested_in_json", "[]") or "[]"),
+                age_bucket=getattr(p, "age_bucket", "unspecified"),
+                interests=json.loads(getattr(p, "interests_json", "[]") or "[]"),
+                dealbreaker=getattr(p, "dealbreaker", "") or "",
+                pitch=getattr(p, "pitch", "") or "",
+            )
+
+        sys_a = _build(a)
+        sys_b = _build(b)
+
+        await on_event({
+            "type": "pair_intro",
+            "pair_id": pair_id,
+            "a": {
+                "display_name": getattr(a, "display_name", "Player A"),
+                "archetype": a.archetype,
+                "gender": getattr(a, "gender", "unspecified"),
+                "age_bucket": getattr(a, "age_bucket", "unspecified"),
+                "pitch": getattr(a, "pitch", "") or "",
+            },
+            "b": {
+                "display_name": getattr(b, "display_name", "Player B"),
+                "archetype": b.archetype,
+                "gender": getattr(b, "gender", "unspecified"),
+                "age_bucket": getattr(b, "age_bucket", "unspecified"),
+                "pitch": getattr(b, "pitch", "") or "",
+            },
+        })
 
         transcript_a = ["The bar opens. Make your opening line."]
         transcript_b: list[str] = []
@@ -102,7 +139,9 @@ class ShowRunner:
             await on_event({"type": "cupid", "pair_id": pair_id, "text": cupid_line, "round": r + 1})
 
         va = await self._vote(sys_a, transcript_a)
+        await on_event({"type": "vote", "pair_id": pair_id, "speaker": "a", "vote": va.vote, "reason": va.reason})
         vb = await self._vote(sys_b, transcript_b)
+        await on_event({"type": "vote", "pair_id": pair_id, "speaker": "b", "vote": vb.vote, "reason": vb.reason})
         matched = va.vote == "yes" and vb.vote == "yes"
 
         nft_serial = None

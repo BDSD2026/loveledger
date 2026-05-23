@@ -155,14 +155,37 @@ def active_show():
         if not show:
             return {"active": False}
         pairs = s.exec(select(Pair).where(Pair.show_id == show.id)).all()
-        return {
-            "active": True,
-            "show_id": show.id,
-            "pairs": [
-                {"pair_id": p.id, "a": p.player_a_id, "b": p.player_b_id}
-                for p in pairs
-            ],
-        }
+        out = []
+        for p in pairs:
+            pa = s.get(Player, p.player_a_id)
+            pb = s.get(Player, p.player_b_id)
+            out.append({
+                "pair_id": p.id,
+                "a": _player_card(pa) if pa else None,
+                "b": _player_card(pb) if pb else None,
+            })
+        return {"active": True, "show_id": show.id, "pairs": out}
+
+
+def _player_card(p) -> dict:
+    return {
+        "id": p.id,
+        "display_name": p.display_name,
+        "archetype": p.archetype,
+        "gender": p.gender,
+        "age_bucket": p.age_bucket,
+        "pitch": p.pitch,
+    }
+
+
+@app.get("/lobby")
+def lobby():
+    """List players currently in the lobby (paid + waiting)."""
+    with Session(engine) as s:
+        players = s.exec(
+            select(Player).where(Player.entry_fee_paid == True, Player.in_show_id == None)
+        ).all()
+        return {"count": len(players), "players": [_player_card(p) for p in players]}
 
 
 # ---------- write routes ----------
@@ -171,13 +194,23 @@ def active_show():
 def join(req: JoinRequest):
     if req.archetype not in ARCHETYPES:
         raise HTTPException(400, "Unknown archetype")
+    if not req.gender:
+        raise HTTPException(400, "Gender is required")
+    if not req.interested_in:
+        raise HTTPException(400, "Pick at least one option for 'interested in'")
     session_id = "sess-" + uuid.uuid4().hex[:12]
     with Session(engine) as s:
         p = Player(
             session_id=session_id,
             hedera_account_id=req.hedera_account_id,
+            display_name=req.display_name or "Anonymous",
+            gender=req.gender,
+            interested_in_json=json.dumps(req.interested_in),
+            age_bucket=req.age_bucket or "unspecified",
             archetype=req.archetype,
-            quirks_json=json.dumps(req.quirks),
+            interests_json=json.dumps(req.interests),
+            dealbreaker=req.dealbreaker or "",
+            pitch=req.pitch or "",
         )
         s.add(p)
         s.commit()
@@ -195,13 +228,34 @@ async def start_show():
     # Capture the data we need OUTSIDE the ORM (plain dicts) so we can use it
     # after the session closes without triggering DetachedInstanceError.
     from dataclasses import dataclass
+    from backend.pairing import candidate_from_player, pair_players
 
     @dataclass
     class _PlayerSnapshot:
         id: int
         hedera_account_id: str
         archetype: str
-        quirks_json: str
+        display_name: str
+        gender: str
+        interested_in_json: str
+        age_bucket: str
+        interests_json: str
+        dealbreaker: str
+        pitch: str
+
+    def _snap(p: Player) -> _PlayerSnapshot:
+        return _PlayerSnapshot(
+            id=p.id,
+            hedera_account_id=p.hedera_account_id,
+            archetype=p.archetype,
+            display_name=p.display_name,
+            gender=p.gender,
+            interested_in_json=p.interested_in_json,
+            age_bucket=p.age_bucket,
+            interests_json=p.interests_json,
+            dealbreaker=p.dealbreaker,
+            pitch=p.pitch,
+        )
 
     with Session(engine) as s:
         players = s.exec(
@@ -209,34 +263,36 @@ async def start_show():
         ).all()
         if len(players) < 2:
             raise HTTPException(400, "Need at least 2 paid players to start a show")
+
+        # Compute compatibility-respecting pairs
+        candidates = [candidate_from_player(p) for p in players]
+        pair_id_pairs, leftover = pair_players(candidates)
+        if not pair_id_pairs:
+            raise HTTPException(400, "No compatible pairs found — preferences don't overlap")
+
         show = Show(state="rounds", started_at=datetime.utcnow())
         s.add(show)
         s.commit()
         s.refresh(show)
         show_id = show.id
+
+        player_by_id = {p.id: p for p in players}
         pairs_to_run: list[tuple[int, _PlayerSnapshot, _PlayerSnapshot]] = []
-        for i in range(0, len(players) - 1, 2):
-            pair = Pair(show_id=show_id, player_a_id=players[i].id, player_b_id=players[i + 1].id)
+        for a_id, b_id in pair_id_pairs:
+            pa = player_by_id[a_id]
+            pb = player_by_id[b_id]
+            pair = Pair(show_id=show_id, player_a_id=a_id, player_b_id=b_id)
             s.add(pair)
-            players[i].in_show_id = show_id
-            players[i + 1].in_show_id = show_id
-            s.add(players[i])
-            s.add(players[i + 1])
+            pa.in_show_id = show_id
+            pb.in_show_id = show_id
+            s.add(pa)
+            s.add(pb)
             s.commit()
             s.refresh(pair)
-            snap_a = _PlayerSnapshot(
-                id=players[i].id,
-                hedera_account_id=players[i].hedera_account_id,
-                archetype=players[i].archetype,
-                quirks_json=players[i].quirks_json,
-            )
-            snap_b = _PlayerSnapshot(
-                id=players[i + 1].id,
-                hedera_account_id=players[i + 1].hedera_account_id,
-                archetype=players[i + 1].archetype,
-                quirks_json=players[i + 1].quirks_json,
-            )
-            pairs_to_run.append((pair.id, snap_a, snap_b))
+            pairs_to_run.append((pair.id, _snap(pa), _snap(pb)))
+
+    if leftover:
+        print(f"[show] {len(leftover)} player(s) sat out (no compatible match): {leftover}")
 
     runner = ShowRunner(
         llm=get_llm(),

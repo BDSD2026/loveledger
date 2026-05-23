@@ -11,8 +11,20 @@ class Player(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     session_id: str = Field(index=True, unique=True)
     hedera_account_id: str
+    display_name: str = "Anonymous"
+
+    # Identity & preferences
+    gender: str = "unspecified"            # man | woman | non-binary | other
+    interested_in_json: str = "[]"         # ["men", "women", "non-binary"]
+    age_bucket: str = "unspecified"        # "18-24" | "25-29" | "30-34" | "35-39" | "40-49" | "50+" | unspecified
+
+    # Personality fuel for the agent
     archetype: str
-    quirks_json: str = "[]"
+    interests_json: str = "[]"             # ["cricket", "late-night drives", "true crime"]
+    dealbreaker: str = ""                  # free text, optional
+    pitch: str = ""                        # one-line self-pitch, optional
+
+    # Bookkeeping
     entry_fee_paid: bool = False
     entry_tx_id: Optional[str] = None
     in_show_id: Optional[int] = Field(default=None, foreign_key="show.id")
@@ -53,8 +65,14 @@ class Bet(SQLModel, table=True):
 
 class JoinRequest(BaseModel):
     hedera_account_id: str
+    display_name: str = "Anonymous"
+    gender: str
+    interested_in: list[str]
+    age_bucket: str
     archetype: str
-    quirks: list[str] = []
+    interests: list[str] = []
+    dealbreaker: str = ""
+    pitch: str = ""
 
 
 class JoinResponse(BaseModel):

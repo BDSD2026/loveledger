@@ -10,7 +10,13 @@ class FakePlayer:
     id: int
     hedera_account_id: str
     archetype: str
-    quirks_json: str = "[]"
+    display_name: str = "Player"
+    gender: str = "unspecified"
+    interested_in_json: str = '["any"]'
+    age_bucket: str = "unspecified"
+    interests_json: str = "[]"
+    dealbreaker: str = ""
+    pitch: str = ""
 
 
 def _make_llm(vote_a: str, vote_b: str):
@@ -52,6 +58,11 @@ async def test_show_runs_5_rounds_and_settles_on_mutual_yes():
     settle_events = [e for e in events if e["type"] == "settle"]
     assert len(settle_events) == 1
     assert settle_events[0]["matched"] is True
+    # New events introduced by the UX overhaul:
+    intro_events = [e for e in events if e["type"] == "pair_intro"]
+    assert len(intro_events) == 1
+    vote_events = [e for e in events if e["type"] == "vote"]
+    assert len(vote_events) == 2
 
 
 @pytest.mark.asyncio

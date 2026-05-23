@@ -1,5 +1,9 @@
-"""5 archetype agent personas + the chaotic Cupid host narrator."""
-from typing import Iterable
+"""5 archetype agent personas + the chaotic Cupid host narrator.
+
+`build_agent_system_prompt` takes the full profile and weaves it into a
+character brief the LLM can riff on.
+"""
+from typing import Iterable, Optional
 
 ARCHETYPES: dict[str, str] = {
     "hopeless_romantic": (
@@ -40,23 +44,54 @@ OUTPUT FORMAT:
 Just your commentary text. No "CUPID:" prefix. No quotes. Just talk."""
 
 
-def build_agent_system_prompt(archetype: str, quirks: Iterable[str]) -> str:
+def build_agent_system_prompt(
+    archetype: str,
+    *,
+    display_name: str = "Anonymous",
+    gender: str = "unspecified",
+    interested_in: Optional[Iterable[str]] = None,
+    age_bucket: str = "unspecified",
+    interests: Optional[Iterable[str]] = None,
+    dealbreaker: str = "",
+    pitch: str = "",
+    # legacy positional fallback
+    quirks: Optional[Iterable[str]] = None,
+) -> str:
     if archetype not in ARCHETYPES:
         raise ValueError(f"Unknown archetype: {archetype}")
+
     base = ARCHETYPES[archetype]
-    quirks_list = list(quirks)
-    if quirks_list:
-        quirks_block = "\n\nPERSONAL QUIRKS (weave these in naturally):\n" + "\n".join(
-            f"- {q}" for q in quirks_list
-        )
-    else:
-        quirks_block = ""
-    rules = (
+    parts = [base]
+
+    profile_lines = [f"\n\nYOUR PROFILE (use these as material in your lines):"]
+    profile_lines.append(f"- Name: {display_name}")
+    if gender and gender != "unspecified":
+        profile_lines.append(f"- Gender: {gender}")
+    if interested_in:
+        ii = ", ".join(interested_in)
+        if ii:
+            profile_lines.append(f"- Interested in: {ii}")
+    if age_bucket and age_bucket != "unspecified":
+        profile_lines.append(f"- Age: {age_bucket}")
+    int_list = list(interests or []) + list(quirks or [])
+    int_list = [s.strip() for s in int_list if s and s.strip()]
+    if int_list:
+        profile_lines.append(f"- Interests: {', '.join(int_list)}")
+    if dealbreaker:
+        profile_lines.append(f"- Dealbreaker: {dealbreaker}")
+    if pitch:
+        profile_lines.append(f"- Self-pitch (you wrote this): \"{pitch}\"")
+
+    if len(profile_lines) > 1:
+        parts.append("\n".join(profile_lines))
+
+    parts.append(
         "\n\nRULES:\n"
         "- Speak in first person as if you ARE this person on a dating show.\n"
         "- One line per turn. 1-2 sentences max.\n"
-        "- Lean into your archetype. Be a caricature.\n"
+        "- Lean into your archetype's voice while drawing on your profile details.\n"
         "- React to what the other agent just said.\n"
-        "- Never break character."
+        "- Naturally weave in your interests and dealbreakers when relevant.\n"
+        "- Never break character. Do not mention you are an AI."
     )
-    return base + quirks_block + rules
+    return "".join(parts)

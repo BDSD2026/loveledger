@@ -78,6 +78,9 @@ _MATCHES = {
 }
 
 
+import re
+
+
 def _detect_archetype(system_prompt: str) -> str:
     """Read the system prompt and figure out which archetype this is."""
     if "Hopeless Romantic" in system_prompt:
@@ -91,6 +94,23 @@ def _detect_archetype(system_prompt: str) -> str:
     if "Anti-Dater" in system_prompt:
         return "anti_dater"
     return "hopeless_romantic"
+
+
+def _profile_bits(system_prompt: str) -> dict:
+    """Extract profile fields the system prompt mentions, for stub flavor."""
+    out: dict[str, str] = {}
+    for key, pat in [
+        ("name", r"-\s*Name:\s*(.+)"),
+        ("gender", r"-\s*Gender:\s*(.+)"),
+        ("age", r"-\s*Age:\s*(.+)"),
+        ("interests", r"-\s*Interests:\s*(.+)"),
+        ("dealbreaker", r"-\s*Dealbreaker:\s*(.+)"),
+        ("pitch", r"-\s*Self-pitch \(you wrote this\):\s*\"(.+)\""),
+    ]:
+        m = re.search(pat, system_prompt)
+        if m:
+            out[key] = m.group(1).strip()
+    return out
 
 
 def _decide_vote(my_archetype: str, transcript: list[str]) -> bool:
@@ -146,4 +166,17 @@ class StubLLMClient:
         lines = _AGENT_LINES.get(arch, _AGENT_LINES["hopeless_romantic"])
         idx = self._agent_idx.get(arch, 0) % len(lines)
         self._agent_idx[arch] = idx + 1
-        return lines[idx]
+        base_line = lines[idx]
+
+        # Weave in profile color so the dialog feels personal even with stub
+        bits = _profile_bits(system)
+        # On first turn (idx==0), drop the pitch / interest if available
+        if idx == 0 and bits.get("pitch"):
+            return f"{base_line} also — '{bits['pitch']}' is literally my bio."
+        if idx == 1 and bits.get("interests"):
+            first_interest = bits["interests"].split(",")[0].strip()
+            if first_interest:
+                return f"{base_line} ...do you actually care about {first_interest}? because i DO."
+        if idx == 3 and bits.get("dealbreaker"):
+            return f"{base_line} (side note: {bits['dealbreaker']} would be a deal-breaker for me. just so we're clear.)"
+        return base_line
