@@ -1,0 +1,14 @@
+services:
+  loveledger:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - loveledger-data:/app/data
+    environment:
+      LOVELEDGER_DB: /app/data/loveledger.db
+
+volumes:
+  loveledger-data:

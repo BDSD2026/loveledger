@@ -319,3 +319,12 @@ async def websocket_endpoint(ws: WebSocket):
             await ws.receive_text()
     except WebSocketDisconnect:
         await hub.disconnect(ws)
+
+
+# Mount the built frontend last so the API routes above take precedence.
+import os as _os
+from fastapi.staticfiles import StaticFiles as _StaticFiles
+
+_FRONTEND_DIST = _os.path.join(_os.path.dirname(__file__), "..", "frontend", "dist")
+if _os.path.isdir(_FRONTEND_DIST):
+    app.mount("/", _StaticFiles(directory=_FRONTEND_DIST, html=True), name="frontend")
