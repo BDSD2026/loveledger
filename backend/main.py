@@ -358,7 +358,9 @@ async def start_show():
         clean_results = [r for r in results if not isinstance(r, Exception)]
         for i, r in enumerate(results):
             if isinstance(r, Exception):
-                print(f"[show] pair {i} raised: {r}")
+                import traceback
+                print(f"[show] pair {i} raised ({type(r).__name__}): {r!r}")
+                traceback.print_exception(type(r), r, r.__traceback__)
 
         # Update Pair rows with the results
         with Session(engine) as s:

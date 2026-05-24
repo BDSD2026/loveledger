@@ -51,14 +51,22 @@ class ShowRunner:
         messages = [{"role": "system", "content": system_prompt}]
         for line in transcript:
             messages.append({"role": "user", "content": line})
-        return await self.llm.complete(messages, temperature=0.95, max_tokens=120)
+        try:
+            return await self.llm.complete(messages, temperature=0.95, max_tokens=120)
+        except Exception as e:
+            print(f"[show] _agent_turn LLM failed: {e!r}; using fallback line")
+            return "...(thinking)..."
 
     async def _vote(self, system_prompt: str, transcript: list[str]):
         messages = [{"role": "system", "content": system_prompt}]
         for line in transcript:
             messages.append({"role": "user", "content": line})
         messages.append({"role": "user", "content": VOTE_PROMPT_INSTRUCTIONS})
-        raw = await self.llm.complete(messages, temperature=0.2, max_tokens=80)
+        try:
+            raw = await self.llm.complete(messages, temperature=0.2, max_tokens=80)
+        except Exception as e:
+            print(f"[show] _vote LLM failed: {e!r}; defaulting to no")
+            raw = '{"vote":"no","reason":"(llm timeout)"}'
         return parse_vote(raw)
 
     async def _cupid(self, recent_lines: list[str]) -> str:
@@ -66,7 +74,11 @@ class ShowRunner:
             {"role": "system", "content": CUPID_HOST},
             {"role": "user", "content": "Latest exchange:\n" + "\n".join(recent_lines)},
         ]
-        return await self.llm.complete(messages, temperature=1.0, max_tokens=80)
+        try:
+            return await self.llm.complete(messages, temperature=1.0, max_tokens=80)
+        except Exception as e:
+            print(f"[show] _cupid LLM failed: {e!r}; using fallback hype line")
+            return "OOOH SPICY EXCHANGE NO CAP"
 
     async def run_pair(
         self,

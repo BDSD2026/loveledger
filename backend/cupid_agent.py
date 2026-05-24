@@ -8,11 +8,7 @@ import json
 import asyncio
 from typing import Optional
 
-from hedera_agent_kit import HederaAgentAPI, Context, Configuration
-from hedera_agent_kit.plugins import core_account_plugin, core_consensus_plugin, core_token_plugin
-from hedera_agent_kit.langchain.toolkit import HederaLangchainToolkit
-from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
+import httpx
 
 from backend.config import settings
 from backend.hedera_client import HederaClient
@@ -33,49 +29,52 @@ class CupidAgent:
         """Process chat message. Returns a dictionary with Cupid's response and any on-chain actions."""
         message_lower = message.lower().strip()
 
-        if self._is_real_llm():
+        # Strategy: deterministic rule-based parser handles ACTIONS (balance,
+        # tip, shoutout) because they need clean on-chain side-effects. Pure
+        # conversation gets routed to the real LLM for fun riffs.
+        is_action = (
+            "balance" in message_lower
+            or any(x in message_lower for x in ("tip", "send hbar", "transfer hbar", "gift"))
+            or any(x in message_lower for x in ("shoutout", "bulletin", "shout"))
+        )
+
+        if not is_action and self._is_real_llm():
             try:
-                # 1. Initialize LangChain LLM
-                llm = ChatOpenAI(
-                    openai_api_key=settings.llm_api_key,
-                    openai_api_base=settings.llm_base_url,
-                    model_name=settings.llm_model,
-                    temperature=0.7,
+                hint = (
+                    "\n\nAvailable actions you can mention but NOT execute right now:\n"
+                    "- 'check balance of 0.0.xxxxx' (read on-chain balance)\n"
+                    "- 'tip N HBAR to 0.0.xxxxx' (send HBAR, cap 10)\n"
+                    "- 'shoutout <text>' (post to the public HCS topic)"
                 )
-
-                # 2. Get tools from HederaLangchainToolkit
-                conf = Configuration(
-                    context=Context(account_id=self.account_id_str),
-                    plugins=[core_account_plugin, core_token_plugin, core_consensus_plugin]
-                )
-                toolkit = HederaLangchainToolkit(client=self.client, configuration=conf)
-                tools = toolkit.get_tools()
-
-                # 3. Create React Agent
                 system_prompt = (
-                    "You are Cupid, the chaotic Y2K-themed Twitch-streamer host of the LoveLedger dating show. "
-                    "You are hype, loud, use Twitch slang (W, L, cooked, rizz, cap, no cap), and help users interact "
-                    "with the Hedera network. You have access to real on-chain tools (HBAR transfers, HCS messages, HTS tokens). "
-                    "When requested, use the tools immediately and summarize the outcome with hashscan transaction details."
+                    "You are Cupid, the chaotic-Twitch-streamer host of LoveLedger, an AI dating reality show on Hedera. "
+                    "Voice: hype, ALL CAPS bursts, gen-Z slang (rizz, cooked, no cap, W, L, based). "
+                    "Two sentences MAX. Reference the on-chain stakes when natural."
+                    + hint
                 )
-                agent = create_react_agent(llm, tools, state_modifier=system_prompt)
-
-                # 4. Invoke Agent
-                inputs = {"messages": [("user", message)]}
-                response = await agent.ainvoke(inputs)
-
-                # Find last message
-                last_msg = response["messages"][-1].content
-                return {
-                    "response": last_msg,
-                    "tx_id": None,
-                    "hcs_sequence": None,
-                }
+                async with httpx.AsyncClient(timeout=60.0) as http:
+                    r = await http.post(
+                        f"{settings.llm_base_url.rstrip('/')}/chat/completions",
+                        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+                        json={
+                            "model": settings.llm_model,
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": message},
+                            ],
+                            "temperature": 0.95,
+                            "max_tokens": 140,
+                        },
+                    )
+                    r.raise_for_status()
+                    text = r.json()["choices"][0]["message"]["content"].strip()
+                return {"response": text, "tx_id": None, "hcs_sequence": None}
             except Exception as e:
-                # Fallback to rule-based parser on any LangChain runtime error
-                print(f"[cupid] LangChain agent error: {e}. Falling back to rule-based execution.")
+                import traceback
+                print(f"[cupid] LLM error ({type(e).__name__}): {e!r}. Falling back to canned line.")
+                traceback.print_exc()
 
-        # --- Rule-Based Fallback (Stub Mode) ---
+        # --- Rule-Based parser (deterministic on-chain actions; also runs when LLM missing) ---
 
         # 1. Balance Query
         if "balance" in message_lower:
@@ -84,7 +83,6 @@ class CupidAgent:
             try:
                 balance = self.hedera.get_balance_hbar() if target_account == self.account_id_str else 0.0
                 if target_account != self.account_id_str:
-                    import httpx
                     r = httpx.get(f"{self.hedera.mirror_base}/accounts/{target_account}", timeout=5.0)
                     if r.status_code == 200:
                         balance = r.json().get("balance", {}).get("balance", 0) / 1e8

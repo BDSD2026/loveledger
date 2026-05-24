@@ -20,19 +20,26 @@ class LLMClient:
         max_tokens: int = 300,
         stop: Optional[list[str]] = None,
     ) -> str:
-        async with httpx.AsyncClient(timeout=30.0) as http:
-            payload = {
-                "model": self.model,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-            }
-            if stop:
-                payload["stop"] = stop
-            r = await http.post(
-                f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=payload,
-            )
-            r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"].strip()
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if stop:
+            payload["stop"] = stop
+        last_err: Optional[Exception] = None
+        for attempt in range(2):  # one retry on transient failures
+            try:
+                async with httpx.AsyncClient(timeout=120.0) as http:
+                    r = await http.post(
+                        f"{self.base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        json=payload,
+                    )
+                    r.raise_for_status()
+                    return r.json()["choices"][0]["message"]["content"].strip()
+            except (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.RemoteProtocolError) as e:
+                last_err = e
+                print(f"[llm] attempt {attempt + 1} failed ({type(e).__name__}); retrying")
+        raise last_err  # type: ignore[misc]
