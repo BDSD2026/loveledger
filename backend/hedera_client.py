@@ -1,14 +1,19 @@
-"""Thin wrapper around hiero-sdk-python for all on-chain ops we need.
+"""Wrapper around the official hedera-agent-kit Python SDK and hiero-sdk-python.
 
-Note: this replaces the spec's reference to `hedera-agent-kit` Python.
-`hiero-sdk-python` is the modern pure-Python SDK, verified working in
-smoke tests against testnet for: HBAR transfer, HCS topic write, NFT mint,
-mirror node read.
+Exposes all on-chain operations (HBAR transfers, HCS topic submissions, and
+HTS NFT minting) using the official Hedera Agent Kit and its core plugins.
 """
 import base64
 import json
 import httpx
+import asyncio
+import threading
+from concurrent.futures import Future
+from typing import Optional
+
 import hiero_sdk_python as h
+from hedera_agent_kit import HederaAgentAPI, Context
+from hedera_agent_kit.plugins import core_account_plugin, core_consensus_plugin, core_token_plugin
 
 
 class HederaClient:
@@ -25,6 +30,34 @@ class HederaClient:
             raise ValueError(f"Unknown network: {network}")
         self.client.set_operator(self.account_id, self.private_key)
 
+        # Initialize the Hedera Agent Kit Context & API
+        ctx = Context(account_id=account_id)
+        all_tools = []
+        all_tools.extend(core_account_plugin.tools(ctx))
+        all_tools.extend(core_consensus_plugin.tools(ctx))
+        all_tools.extend(core_token_plugin.tools(ctx))
+
+        self.api = HederaAgentAPI(client=self.client, context=ctx, tools=all_tools)
+
+    def _run_sync(self, coro):
+        """Run an async coroutine synchronously, even inside an active FastAPI event loop."""
+        def run_in_thread(c, future):
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                result = loop.run_until_complete(c)
+                future.set_result(result)
+            except Exception as e:
+                future.set_exception(e)
+            finally:
+                loop.close()
+
+        future = Future()
+        t = threading.Thread(target=run_in_thread, args=(coro, future))
+        t.start()
+        t.join()
+        return future.result()
+
     @property
     def mirror_base(self) -> str:
         return f"https://{self.network}.mirrornode.hedera.com/api/v1"
@@ -34,48 +67,69 @@ class HederaClient:
         r.raise_for_status()
         return r.json().get("balance", {}).get("balance", 0) / 1e8
 
-    def send_hbar(self, to_account_id: str, amount_hbar: float, memo: str = "") -> str:
-        """Send HBAR from operator to `to_account_id`. Returns the transaction id."""
-        to_id = h.AccountId.from_string(to_account_id)
-        tx = (
-            h.TransferTransaction()
-            .add_hbar_transfer(self.account_id, h.Hbar(-amount_hbar))
-            .add_hbar_transfer(to_id, h.Hbar(amount_hbar))
-            .set_transaction_memo(memo[:100])
-        )
-        receipt = tx.execute(self.client)
-        return str(receipt.transaction_id)
+    async def _send_hbar_async(self, to_account_id: str, amount_hbar: float, memo: str = "") -> str:
+        # Self-transfer no-op: the Hedera Agent Kit normalizer overwrites the
+        # source debit on top of the recipient credit when both are the same
+        # account, producing a single-account-negative transfer that fails
+        # precheck with INVALID_ACCOUNT_AMOUNTS. We mark it skipped and return
+        # a synthetic id so callers can render an explanatory event.
+        if to_account_id == self.account_id_str:
+            print(f"[send_hbar] skip self-transfer to {to_account_id} (no-op for demo)")
+            return f"self-transfer:skipped:{to_account_id}"
 
-    def submit_hcs_message(self, topic_id: str, message: str) -> int:
-        """Submit `message` to HCS topic. Returns the consensus sequence number."""
-        tx = (
-            h.TopicMessageSubmitTransaction()
-            .set_topic_id(h.TopicId.from_string(topic_id))
-            .set_message(message)
-        )
-        receipt = tx.execute(self.client)
+        params = {
+            "transfers": [
+                {"account_id": to_account_id, "amount": amount_hbar}
+            ],
+            "transaction_memo": memo,
+        }
+        res = await self.api.run("transfer_hbar_tool", params)
+        if res.error:
+            raise ValueError(f"HBAR transfer failed: {res.error}")
+        return str(res.raw.transaction_id)
+
+    def send_hbar(self, to_account_id: str, amount_hbar: float, memo: str = "") -> str:
+        """Send HBAR from operator to `to_account_id` using Hedera Agent Kit. Returns transaction ID."""
+        return self._run_sync(self._send_hbar_async(to_account_id, amount_hbar, memo))
+
+    async def _submit_hcs_message_async(self, topic_id: str, message: str) -> int:
+        params = {
+            "topic_id": topic_id,
+            "message": message,
+        }
+        res = await self.api.run("submit_topic_message_tool", params)
+        if res.error:
+            raise ValueError(f"HCS message submission failed: {res.error}")
+        
+        # Get sequence number using TransactionGetReceiptQuery
+        tx_id = res.raw.transaction_id
+        receipt = h.TransactionGetReceiptQuery().set_transaction_id(tx_id).execute(self.client)
         return int(receipt.topic_sequence_number)
 
-    def mint_couple_nft(self, collection_id: str, metadata: dict) -> int:
-        """Mint a single NFT with `metadata` JSON-serialized into the metadata bytes.
-        Returns the serial number of the newly minted NFT."""
-        meta_bytes = json.dumps(metadata).encode("utf-8")
-        if len(meta_bytes) > 100:
-            raise ValueError(f"NFT metadata too large: {len(meta_bytes)} bytes (limit 100)")
-        tx = (
-            h.TokenMintTransaction()
-            .set_token_id(h.TokenId.from_string(collection_id))
-            .set_metadata([meta_bytes])
-        )
-        receipt = tx.execute(self.client)
+    def submit_hcs_message(self, topic_id: str, message: str) -> int:
+        """Submit message to HCS topic using Hedera Agent Kit. Returns sequence number."""
+        return self._run_sync(self._submit_hcs_message_async(topic_id, message))
+
+    async def _mint_couple_nft_async(self, collection_id: str, metadata: dict) -> int:
+        params = {
+            "token_id": collection_id,
+            "uris": [json.dumps(metadata)],
+        }
+        res = await self.api.run("mint_non_fungible_token_tool", params)
+        if res.error:
+            raise ValueError(f"NFT mint failed: {res.error}")
+        
+        # Get serial number using TransactionGetReceiptQuery
+        tx_id = res.raw.transaction_id
+        receipt = h.TransactionGetReceiptQuery().set_transaction_id(tx_id).execute(self.client)
         return int(receipt.serial_numbers[0])
 
-    async def poll_inbound(self, account_id: str, since: str | None = None) -> list[dict]:
-        """Poll mirror node for inbound transfers to `account_id`.
+    def mint_couple_nft(self, collection_id: str, metadata: dict) -> int:
+        """Mint a single NFT with metadata using Hedera Agent Kit. Returns serial number."""
+        return self._run_sync(self._mint_couple_nft_async(collection_id, metadata))
 
-        Returns a list of dicts:
-            {tx_id, amount_hbar, from, memo, consensus_timestamp}
-        """
+    async def poll_inbound(self, account_id: str, since: str | None = None) -> list[dict]:
+        """Poll mirror node for inbound transfers to `account_id`."""
         params: dict = {"account.id": account_id, "order": "desc", "limit": 50, "transactiontype": "CRYPTOTRANSFER"}
         if since:
             params["timestamp"] = f"gt:{since}"

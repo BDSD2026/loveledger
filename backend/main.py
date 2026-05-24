@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 
 from backend.config import settings
 from backend.db import engine, init_db
-from backend.models import Player, Show, Pair, Bet, JoinRequest, JoinResponse
+from backend.models import Player, Show, Pair, Bet, JoinRequest, JoinResponse, CupidChatRequest
 from backend.personas import ARCHETYPES
 from backend.ws import hub
 from backend.hedera_client import HederaClient
@@ -24,6 +24,7 @@ from backend.settle import split_bet_pool
 
 _hedera: HederaClient | None = None
 _llm: LLMClient | None = None
+_cupid_agent = None
 
 
 def get_hedera() -> HederaClient:
@@ -35,6 +36,15 @@ def get_hedera() -> HederaClient:
             settings.hedera_network,
         )
     return _hedera
+
+
+def get_cupid_agent():
+    global _cupid_agent
+    if _cupid_agent is None:
+        from backend.cupid_agent import CupidAgent
+        _cupid_agent = CupidAgent(get_hedera())
+    return _cupid_agent
+
 
 
 def get_llm():
@@ -87,6 +97,7 @@ async def _entry_fee_poller():
                                 "session_id": session_id,
                                 "archetype": player.archetype,
                                 "account": player.hedera_account_id,
+                                "tx_id": tx["tx_id"],
                             })
 
                 elif memo.startswith("LL:BET:"):
@@ -111,6 +122,7 @@ async def _entry_fee_poller():
                                 "pair_id": pair_id,
                                 "bettor": tx["from"],
                                 "amount_hbar": tx["amount_hbar"],
+                                "tx_id": tx["tx_id"],
                             })
         except Exception as e:
             print(f"[poller] error: {e}")
@@ -141,6 +153,20 @@ app.add_middleware(
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/config")
+def config():
+    """Frontend-safe configuration so the UI can build HashScan deeplinks."""
+    return {
+        "network": settings.hedera_network,
+        "operator_account_id": settings.hedera_account_id,
+        "hcs_topic_id": settings.hcs_topic_id,
+        "nft_collection_id": settings.nft_collection_id,
+        "entry_fee_hbar": settings.entry_fee_hbar,
+        "refund_hbar": settings.refund_hbar,
+        "show_rounds": settings.show_rounds,
+    }
 
 
 @app.get("/archetypes")
@@ -189,6 +215,12 @@ def lobby():
 
 
 # ---------- write routes ----------
+
+@app.post("/api/cupid/chat")
+async def cupid_chat(req: CupidChatRequest):
+    agent = get_cupid_agent()
+    return await agent.chat(req.message, req.account_id)
+
 
 @app.post("/join", response_model=JoinResponse)
 def join(req: JoinRequest):

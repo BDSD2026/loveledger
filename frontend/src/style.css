@@ -221,6 +221,15 @@ button:disabled { opacity: 0.5; cursor: wait; }
   margin: 10px 0;
   min-height: 30px;
 }
+.onchain-links {
+  background: rgba(255,255,255,0.6);
+  border: 2px dotted var(--baby-blue);
+  padding: 8px 14px;
+  margin: 10px 0;
+  font-size: 0.9em;
+  line-height: 1.5;
+}
+.onchain-links a { color: #1a4ba0; text-decoration: underline; }
 .player-chip {
   display: inline-block;
   background: var(--white);
@@ -387,3 +396,63 @@ code {
   font-family: "Courier New", monospace;
   font-size: 0.9em;
 }
+
+/* Cupid Console Styles */
+.cupid-console-card {
+  background: linear-gradient(135deg, #ffe4ec, #fff0f5);
+  border: 4px dashed var(--hot-pink);
+  padding: 16px;
+  margin: 24px 0;
+  box-shadow: 4px 4px 0 rgba(255, 20, 147, 0.2);
+}
+.cupid-chat-history {
+  border: 3px inset var(--silver);
+  background: var(--white);
+  padding: 10px;
+  min-height: 180px;
+  max-height: 250px;
+  overflow-y: auto;
+  margin: 10px 0;
+}
+.cupid-input-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.cupid-input-row input {
+  flex: 1;
+  font-family: inherit;
+  font-size: 0.95em;
+}
+.cupid-input-row button {
+  flex: 0 0 100px;
+  background: linear-gradient(180deg, var(--pink), var(--hot-pink));
+  color: var(--white);
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4);
+}
+.cupid-msg {
+  margin: 6px 0;
+  padding: 6px 12px;
+  border-radius: 12px;
+  display: block;
+  max-width: 90%;
+  word-wrap: break-word;
+  font-size: 0.9em;
+}
+.cupid-msg.user {
+  background: var(--baby-blue);
+  margin-left: auto;
+  text-align: right;
+}
+.cupid-msg.cupid {
+  background: var(--gold);
+  border: 1px dashed var(--black);
+}
+.cupid-msg.system {
+  background: #f5f5f5;
+  font-style: italic;
+  font-size: 0.85em;
+  color: #444;
+  border: 1px dotted var(--silver);
+}
+

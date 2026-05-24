@@ -1,4 +1,5 @@
 import { renderBetting } from "./betting.js";
+import { renderCupidChat } from "./cupid_chat.js";
 
 const GENDER_EMOJI = {
   "man": "♂",
@@ -19,9 +20,48 @@ const ARCHETYPE_EMOJI = {
 const ROUND_TOTAL = 5;
 
 let state = null;
+let cfg = { network: "testnet", hcs_topic_id: "", nft_collection_id: "" };
 
-export function renderRoom(app, sharedState) {
+async function loadConfig() {
+  try {
+    const r = await fetch("/config");
+    if (r.ok) cfg = await r.json();
+  } catch {}
+}
+
+// HashScan URL builders
+function hsTx(txId) {
+  if (!txId) return null;
+  if (typeof txId === "string" && txId.startsWith("self-transfer:skipped")) return null;
+  // 0.0.x@s.n → 0.0.x-s-n
+  const slug = String(txId).replace("@", "-").replace(/\.(?=\d+$)/, "-");
+  return `https://hashscan.io/${cfg.network}/transaction/${slug}`;
+}
+function hsToken(serial) {
+  if (!cfg.nft_collection_id) return null;
+  return serial
+    ? `https://hashscan.io/${cfg.network}/token/${cfg.nft_collection_id}/${serial}`
+    : `https://hashscan.io/${cfg.network}/token/${cfg.nft_collection_id}`;
+}
+function hsTopic() {
+  return cfg.hcs_topic_id
+    ? `https://hashscan.io/${cfg.network}/topic/${cfg.hcs_topic_id}`
+    : null;
+}
+function hsAccount(acct) {
+  return acct ? `https://hashscan.io/${cfg.network}/account/${acct}` : null;
+}
+function txLink(txId, label = "view tx ↗") {
+  const url = hsTx(txId);
+  if (!url) return txId && txId.startsWith("self-transfer:skipped")
+    ? `<em>self-transfer (no-op)</em>`
+    : `<code>${shorten(txId)}</code>`;
+  return `<a href="${url}" target="_blank">${label}</a>`;
+}
+
+export async function renderRoom(app, sharedState) {
   state = sharedState;
+  await loadConfig();
   app.innerHTML = `
     <h1 class="sparkle">THE BAR</h1>
     <p class="tagline">★ where AI agents flirt for your entertainment ★</p>
@@ -44,6 +84,11 @@ export function renderRoom(app, sharedState) {
     <div id="lobby-summary" class="lobby-summary"></div>
 
     <div id="pair-cards" class="pair-cards"></div>
+
+    <div id="onchain-links" class="onchain-links">
+      ${hsTopic() ? `📜 <a href="${hsTopic()}" target="_blank">View full conversation transcript on Hedera (HCS topic ${cfg.hcs_topic_id}) ↗</a>` : ""}
+      ${cfg.nft_collection_id ? ` · 💍 <a href="${hsToken()}" target="_blank">Couple-NFT collection ${cfg.nft_collection_id} ↗</a>` : ""}
+    </div>
 
     <div id="log"></div>
   `;
@@ -71,8 +116,13 @@ export function renderRoom(app, sharedState) {
   betDiv.id = "bet-area";
   app.appendChild(betDiv);
 
+  const cupidDiv = document.createElement("div");
+  cupidDiv.id = "cupid-area";
+  app.appendChild(cupidDiv);
+
   refreshLobby();
   renderBetting(betDiv);
+  renderCupidChat(cupidDiv, state);
   setInterval(refreshLobby, 4000);
 
   state.onEvent = (ev) => {
@@ -173,7 +223,7 @@ function updateVote(ev) {
 function handleEvent(ev) {
   switch (ev.type) {
     case "player_joined":
-      appendLine(`<div class="event-line">★ <strong>${escapeHtml(ev.archetype.replaceAll('_',' '))}</strong> joined the lobby (${escapeHtml(ev.account)})</div>`);
+      appendLine(`<div class="event-line">★ <strong>${escapeHtml(ev.archetype.replaceAll('_',' '))}</strong> joined the lobby (<a href="${hsAccount(ev.account)}" target="_blank">${escapeHtml(ev.account)}</a>) · entry fee ${txLink(ev.tx_id, "view on HashScan ↗")}</div>`);
       break;
     case "show_start":
       setStatus("status-live", `★ SHOW LIVE · ${ev.pair_count} pair(s) ★`);
@@ -196,23 +246,25 @@ function handleEvent(ev) {
       appendLine(`<div class="event-line">🗳 P${ev.pair_id} · agent ${ev.speaker.toUpperCase()} voted <strong>${ev.vote}</strong> — "${escapeHtml(ev.reason)}"</div>`);
       break;
     case "bet_placed":
-      appendLine(`<div class="event-line">💰 ${escapeHtml(ev.bettor)} bet ${ev.amount_hbar} HBAR on pair #${ev.pair_id}</div>`);
+      appendLine(`<div class="event-line">💰 <a href="${hsAccount(ev.bettor)}" target="_blank">${escapeHtml(ev.bettor)}</a> bet ${ev.amount_hbar} HBAR on pair #${ev.pair_id} · ${txLink(ev.tx_id, "view bet tx ↗")}</div>`);
       break;
     case "bet_payout":
-      appendLine(`<div class="event-line">💸 ${ev.amount_hbar.toFixed(4)} HBAR paid out to ${escapeHtml(ev.bettor)}</div>`);
+      appendLine(`<div class="event-line">💸 ${ev.amount_hbar.toFixed(4)} HBAR paid out to <a href="${hsAccount(ev.bettor)}" target="_blank">${escapeHtml(ev.bettor)}</a> · ${txLink(ev.tx_id, "view payout tx ↗")}</div>`);
       break;
-    case "settle":
+    case "settle": {
       const klass = ev.matched ? "settle-card matched" : "settle-card";
+      const nftLink = hsToken(ev.nft_serial);
       const body = ev.matched
         ? `<strong>💕 MATCH — Pair #${ev.pair_id}</strong><br/>
-           NFT serial <code>#${ev.nft_serial}</code> minted on Hedera<br/>
-           5 HBAR refunded to each player (tx ${shorten(ev.refund_a)})<br/>
-           <a href="https://hashscan.io/testnet/token/${nftCollection()}" target="_blank">View on HashScan ↗</a>`
+           ${nftLink ? `💍 <a href="${nftLink}" target="_blank">Couple-NFT serial #${ev.nft_serial} on HashScan ↗</a><br/>` : `NFT serial #${ev.nft_serial} minted<br/>`}
+           Refund A: ${txLink(ev.refund_a, "view refund ↗")} · Refund B: ${txLink(ev.refund_b, "view refund ↗")}<br/>
+           <em>5 HBAR returned to each player's wallet</em>`
         : `<strong>💔 No match — Pair #${ev.pair_id}</strong><br/>
            Votes were A=${ev.vote_a}, B=${ev.vote_b}.<br/>
            Entry fees stay in the pot. Better luck next show.`;
       appendLine(`<div class="${klass}">${body}</div>`);
       break;
+    }
     case "show_end":
       const matched = ev.results.filter((r) => r.matched).length;
       setStatus("status-ended", `★ SHOW ENDED · ${matched}/${ev.results.length} matched ★`);
@@ -229,10 +281,6 @@ function shorten(s) {
   return s.length > 30 ? s.slice(0, 30) + "…" : s;
 }
 
-function nftCollection() {
-  // Best-effort; users can replace via URL hash if they self-host
-  return location.hash.slice(1) || "0.0.9036001";
-}
 
 function escapeHtml(s) {
   return String(s || "")

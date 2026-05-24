@@ -80,3 +80,9 @@ class JoinResponse(BaseModel):
     escrow_account_id: str
     entry_fee_hbar: int
     memo: str
+
+
+class CupidChatRequest(BaseModel):
+    message: str
+    account_id: str
+
