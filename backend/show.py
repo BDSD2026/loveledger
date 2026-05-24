@@ -132,7 +132,7 @@ class ShowRunner:
             line_a = await self._agent_turn(sys_a, transcript_a)
             transcript_b.append(line_a)
             all_lines.append(f"A: {line_a}")
-            self.hedera.submit_hcs_message(
+            await self.hedera.submit_hcs_message_async(
                 self.topic,
                 json.dumps({"pair": pair_id, "speaker": "a", "round": r + 1, "text": line_a}),
             )
@@ -141,7 +141,7 @@ class ShowRunner:
             line_b = await self._agent_turn(sys_b, transcript_b)
             transcript_a.append(line_b)
             all_lines.append(f"B: {line_b}")
-            self.hedera.submit_hcs_message(
+            await self.hedera.submit_hcs_message_async(
                 self.topic,
                 json.dumps({"pair": pair_id, "speaker": "b", "round": r + 1, "text": line_b}),
             )
@@ -160,12 +160,12 @@ class ShowRunner:
         refund_a = None
         refund_b = None
         if matched:
-            nft_serial = self.hedera.mint_couple_nft(
+            nft_serial = await self.hedera.mint_couple_nft_async(
                 self.collection,
                 {"pair": pair_id, "a": a.hedera_account_id, "b": b.hedera_account_id},
             )
-            refund_a = self.hedera.send_hbar(a.hedera_account_id, self.refund_hbar, f"LL refund pair {pair_id}")
-            refund_b = self.hedera.send_hbar(b.hedera_account_id, self.refund_hbar, f"LL refund pair {pair_id}")
+            refund_a = await self.hedera.send_hbar_async(a.hedera_account_id, self.refund_hbar, f"LL refund pair {pair_id}")
+            refund_b = await self.hedera.send_hbar_async(b.hedera_account_id, self.refund_hbar, f"LL refund pair {pair_id}")
 
         await on_event({
             "type": "settle",

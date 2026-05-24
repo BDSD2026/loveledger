@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from typing import Optional
 
 import hiero_sdk_python as h
-from hedera_agent_kit import HederaAgentAPI, Context
+from hedera_agent_kit import HederaAgentAPI, Context, HcsAuditTrailHook
 from hedera_agent_kit.plugins import core_account_plugin, core_consensus_plugin, core_token_plugin
 
 
@@ -30,8 +30,13 @@ class HederaClient:
             raise ValueError(f"Unknown network: {network}")
         self.client.set_operator(self.account_id, self.private_key)
 
-        # Initialize the Hedera Agent Kit Context & API
-        ctx = Context(account_id=account_id)
+        # Initialize the Hedera Agent Kit Context with real-time HCS Audit Trail Hook & API
+        from backend.config import settings
+        audit_hook = HcsAuditTrailHook(
+            relevant_tools=["transfer_hbar_tool", "submit_topic_message_tool", "mint_non_fungible_token_tool"],
+            hcs_topic_id=settings.hcs_topic_id
+        )
+        ctx = Context(account_id=account_id, hooks=[audit_hook])
         all_tools = []
         all_tools.extend(core_account_plugin.tools(ctx))
         all_tools.extend(core_consensus_plugin.tools(ctx))
@@ -67,7 +72,7 @@ class HederaClient:
         r.raise_for_status()
         return r.json().get("balance", {}).get("balance", 0) / 1e8
 
-    async def _send_hbar_async(self, to_account_id: str, amount_hbar: float, memo: str = "") -> str:
+    async def send_hbar_async(self, to_account_id: str, amount_hbar: float, memo: str = "") -> str:
         # Self-transfer no-op: the Hedera Agent Kit normalizer overwrites the
         # source debit on top of the recipient credit when both are the same
         # account, producing a single-account-negative transfer that fails
@@ -90,9 +95,9 @@ class HederaClient:
 
     def send_hbar(self, to_account_id: str, amount_hbar: float, memo: str = "") -> str:
         """Send HBAR from operator to `to_account_id` using Hedera Agent Kit. Returns transaction ID."""
-        return self._run_sync(self._send_hbar_async(to_account_id, amount_hbar, memo))
+        return self._run_sync(self.send_hbar_async(to_account_id, amount_hbar, memo))
 
-    async def _submit_hcs_message_async(self, topic_id: str, message: str) -> int:
+    async def submit_hcs_message_async(self, topic_id: str, message: str) -> int:
         params = {
             "topic_id": topic_id,
             "message": message,
@@ -108,9 +113,9 @@ class HederaClient:
 
     def submit_hcs_message(self, topic_id: str, message: str) -> int:
         """Submit message to HCS topic using Hedera Agent Kit. Returns sequence number."""
-        return self._run_sync(self._submit_hcs_message_async(topic_id, message))
+        return self._run_sync(self.submit_hcs_message_async(topic_id, message))
 
-    async def _mint_couple_nft_async(self, collection_id: str, metadata: dict) -> int:
+    async def mint_couple_nft_async(self, collection_id: str, metadata: dict) -> int:
         params = {
             "token_id": collection_id,
             "uris": [json.dumps(metadata)],
@@ -126,7 +131,7 @@ class HederaClient:
 
     def mint_couple_nft(self, collection_id: str, metadata: dict) -> int:
         """Mint a single NFT with metadata using Hedera Agent Kit. Returns serial number."""
-        return self._run_sync(self._mint_couple_nft_async(collection_id, metadata))
+        return self._run_sync(self.mint_couple_nft_async(collection_id, metadata))
 
     async def poll_inbound(self, account_id: str, since: str | None = None) -> list[dict]:
         """Poll mirror node for inbound transfers to `account_id`."""

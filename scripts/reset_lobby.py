@@ -61,7 +61,7 @@ def main():
             "display_name": "Mira",
             "gender": "woman",
             "interested_in": ["men", "women"],
-            "age_bucket": "30-34",
+            "age_bucket": "25-29",
             "archetype": "roaster",
             "interests": ["former debate kid", "thinks therapy is a scam", "drinks black coffee"],
             "dealbreaker": "people who use the word 'utilize'",

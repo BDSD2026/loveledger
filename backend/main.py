@@ -389,7 +389,7 @@ async def start_show():
         )
         for p in payouts:
             try:
-                tx_id = get_hedera().send_hbar(
+                tx_id = await get_hedera().send_hbar_async(
                     p.bettor, p.amount_hbar, f"LL:BET_PAYOUT:{show_id}"
                 )
                 await hub.broadcast({

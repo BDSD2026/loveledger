@@ -21,6 +21,7 @@ const ROUND_TOTAL = 5;
 
 let state = null;
 let cfg = { network: "testnet", hcs_topic_id: "", nft_collection_id: "" };
+let pairNames = {};
 
 async function loadConfig() {
   try {
@@ -226,25 +227,34 @@ function handleEvent(ev) {
       appendLine(`<div class="event-line">★ <strong>${escapeHtml(ev.archetype.replaceAll('_',' '))}</strong> joined the lobby (<a href="${hsAccount(ev.account)}" target="_blank">${escapeHtml(ev.account)}</a>) · entry fee ${txLink(ev.tx_id, "view on HashScan ↗")}</div>`);
       break;
     case "show_start":
+      pairNames = {};
       setStatus("status-live", `★ SHOW LIVE · ${ev.pair_count} pair(s) ★`);
       document.getElementById("pair-cards").innerHTML = "";
       appendLine(`<div class="event-line">🎬 SHOW #${ev.show_id} BEGINS</div>`);
       break;
     case "pair_intro":
+      pairNames[ev.pair_id] = {
+        a: ev.a.display_name,
+        b: ev.b.display_name,
+      };
       renderPairIntro(ev);
       appendLine(`<div class="event-line">→ Pair #${ev.pair_id}: <strong>${escapeHtml(ev.a.display_name)}</strong> meets <strong>${escapeHtml(ev.b.display_name)}</strong></div>`);
       break;
-    case "line":
+    case "line": {
       setRound(ev.round, ev.pair_id);
-      appendLine(`<div class="line-row"><span class="bubble ${ev.speaker}">[P${ev.pair_id} R${ev.round}/${ROUND_TOTAL}] ${escapeHtml(ev.text)}</span></div>`);
+      const name = pairNames[ev.pair_id] ? pairNames[ev.pair_id][ev.speaker] : (ev.speaker === "a" ? "Player A" : "Player B");
+      appendLine(`<div class="line-row"><span class="bubble ${ev.speaker}"><strong>${escapeHtml(name)}</strong>: ${escapeHtml(ev.text)}</span></div>`);
       break;
+    }
     case "cupid":
       appendLine(`<div><span class="bubble cupid">🎤 CUPID: ${escapeHtml(ev.text)}</span></div>`);
       break;
-    case "vote":
+    case "vote": {
       updateVote(ev);
-      appendLine(`<div class="event-line">🗳 P${ev.pair_id} · agent ${ev.speaker.toUpperCase()} voted <strong>${ev.vote}</strong> — "${escapeHtml(ev.reason)}"</div>`);
+      const voterName = pairNames[ev.pair_id] ? pairNames[ev.pair_id][ev.speaker] : (ev.speaker === "a" ? "Player A" : "Player B");
+      appendLine(`<div class="event-line">🗳 Pair #${ev.pair_id} · <strong>${escapeHtml(voterName)}</strong> voted <strong>${ev.vote}</strong> — "${escapeHtml(ev.reason)}"</div>`);
       break;
+    }
     case "bet_placed":
       appendLine(`<div class="event-line">💰 <a href="${hsAccount(ev.bettor)}" target="_blank">${escapeHtml(ev.bettor)}</a> bet ${ev.amount_hbar} HBAR on pair #${ev.pair_id} · ${txLink(ev.tx_id, "view bet tx ↗")}</div>`);
       break;
@@ -254,13 +264,15 @@ function handleEvent(ev) {
     case "settle": {
       const klass = ev.matched ? "settle-card matched" : "settle-card";
       const nftLink = hsToken(ev.nft_serial);
+      const nameA = pairNames[ev.pair_id] ? pairNames[ev.pair_id]["a"] : "Player A";
+      const nameB = pairNames[ev.pair_id] ? pairNames[ev.pair_id]["b"] : "Player B";
       const body = ev.matched
-        ? `<strong>💕 MATCH — Pair #${ev.pair_id}</strong><br/>
+        ? `<strong>💕 MATCH — Pair #${ev.pair_id} (${escapeHtml(nameA)} & ${escapeHtml(nameB)})</strong><br/>
            ${nftLink ? `💍 <a href="${nftLink}" target="_blank">Couple-NFT serial #${ev.nft_serial} on HashScan ↗</a><br/>` : `NFT serial #${ev.nft_serial} minted<br/>`}
-           Refund A: ${txLink(ev.refund_a, "view refund ↗")} · Refund B: ${txLink(ev.refund_b, "view refund ↗")}<br/>
+           Refund A (${escapeHtml(nameA)}): ${txLink(ev.refund_a, "view refund ↗")} · Refund B (${escapeHtml(nameB)}): ${txLink(ev.refund_b, "view refund ↗")}<br/>
            <em>5 HBAR returned to each player's wallet</em>`
-        : `<strong>💔 No match — Pair #${ev.pair_id}</strong><br/>
-           Votes were A=${ev.vote_a}, B=${ev.vote_b}.<br/>
+        : `<strong>💔 No match — Pair #${ev.pair_id} (${escapeHtml(nameA)} & ${escapeHtml(nameB)})</strong><br/>
+           Votes were ${escapeHtml(nameA)}=${ev.vote_a}, ${escapeHtml(nameB)}=${ev.vote_b}.<br/>
            Entry fees stay in the pot. Better luck next show.`;
       appendLine(`<div class="${klass}">${body}</div>`);
       break;

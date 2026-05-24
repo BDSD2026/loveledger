@@ -34,9 +34,9 @@ def _make_llm(vote_a: str, vote_b: str):
 async def test_show_runs_5_rounds_and_settles_on_mutual_yes():
     llm = _make_llm("yes", "yes")
     hedera = MagicMock()
-    hedera.submit_hcs_message = MagicMock(return_value=1)
-    hedera.mint_couple_nft = MagicMock(return_value=42)
-    hedera.send_hbar = MagicMock(return_value="0.0.x@1.1")
+    hedera.submit_hcs_message_async = AsyncMock(return_value=1)
+    hedera.mint_couple_nft_async = AsyncMock(return_value=42)
+    hedera.send_hbar_async = AsyncMock(return_value="0.0.x@1.1")
 
     a = FakePlayer(id=1, hedera_account_id="0.0.111", archetype="roaster")
     b = FakePlayer(id=2, hedera_account_id="0.0.222", archetype="hopeless_romantic")
@@ -49,8 +49,8 @@ async def test_show_runs_5_rounds_and_settles_on_mutual_yes():
     assert result.vote_a == "yes"
     assert result.vote_b == "yes"
     assert result.nft_serial == 42
-    assert hedera.send_hbar.call_count == 2
-    assert hedera.submit_hcs_message.call_count == 10  # 5 rounds * 2 agents
+    assert hedera.send_hbar_async.call_count == 2
+    assert hedera.submit_hcs_message_async.call_count == 10  # 5 rounds * 2 agents
     line_events = [e for e in events if e["type"] == "line"]
     assert len(line_events) == 10
     cupid_events = [e for e in events if e["type"] == "cupid"]
@@ -69,9 +69,9 @@ async def test_show_runs_5_rounds_and_settles_on_mutual_yes():
 async def test_show_no_match_skips_refund_and_nft():
     llm = _make_llm("yes", "no")
     hedera = MagicMock()
-    hedera.submit_hcs_message = MagicMock(return_value=1)
-    hedera.mint_couple_nft = MagicMock()
-    hedera.send_hbar = MagicMock()
+    hedera.submit_hcs_message_async = AsyncMock(return_value=1)
+    hedera.mint_couple_nft_async = AsyncMock()
+    hedera.send_hbar_async = AsyncMock()
 
     a = FakePlayer(id=1, hedera_account_id="0.0.111", archetype="roaster")
     b = FakePlayer(id=2, hedera_account_id="0.0.222", archetype="anti_dater")
@@ -79,5 +79,5 @@ async def test_show_no_match_skips_refund_and_nft():
     result = await runner.run_pair(show_id=1, pair_id=2, a=a, b=b, rounds=5, on_event=AsyncMock())
 
     assert result.matched is False
-    assert hedera.mint_couple_nft.call_count == 0
-    assert hedera.send_hbar.call_count == 0
+    assert hedera.mint_couple_nft_async.call_count == 0
+    assert hedera.send_hbar_async.call_count == 0
